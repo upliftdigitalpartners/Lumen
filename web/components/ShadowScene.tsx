@@ -8,12 +8,41 @@ import {
   Line,
   Stars,
 } from "@react-three/drei";
+// 3d-tiles-renderer: types map to a different copy of @types/react in the
+// tree, which makes its forwardRef components fail TS's JSX validity check
+// even though they render fine. Cast each component to a generic FC.
+import {
+  TilesRenderer as RawTilesRenderer,
+  TilesPlugin as RawTilesPlugin,
+} from "3d-tiles-renderer/r3f";
+import {
+  GoogleCloudAuthPlugin,
+  ReorientationPlugin,
+} from "3d-tiles-renderer/plugins";
 import { useMemo, useRef, useEffect, useState } from "react";
 import * as THREE from "three";
 import SunCalc from "suncalc";
 import type { AnalyzeResult, BuildingFootprint, LatLng, WindowFacing } from "@/lib/types";
 import { toLocalMeters } from "@/lib/geo";
 import { sunCalcAzToBearing } from "@/lib/sun";
+
+const TilesRenderer = RawTilesRenderer as unknown as React.FC<{
+  url: string;
+  children?: React.ReactNode;
+  group?: Record<string, unknown>;
+}>;
+const TilesPlugin = RawTilesPlugin as unknown as React.FC<{
+  plugin: unknown;
+  args?: unknown;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  [key: string]: any;
+}>;
+
+const GOOGLE_TILES_ROOT =
+  "https://tile.googleapis.com/v1/3dtiles/root.json";
+const GOOGLE_API_KEY =
+  process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? "";
+const HAS_GOOGLE_TILES = GOOGLE_API_KEY.length > 0;
 
 const FACING_BEARING: Record<WindowFacing, number> = {
   N: 0, NE: Math.PI / 4, E: Math.PI / 2, SE: (3 * Math.PI) / 4,
@@ -158,9 +187,71 @@ function ApartmentMarker({
   const windowColor = useMemo(() => new THREE.Color(), []);
   windowColor.copy(dimColor).lerp(litColor, Math.max(0.15, visibility));
 
+  // Photoreal mode: the actual building is rendered by Google's tiles, so we
+  // skip our cube and instead show a slim glowing pin + a floating window
+  // plate hovering at the apartment floor height in the chosen direction.
+  if (HAS_GOOGLE_TILES) {
+    return (
+      <group position={[0, 0, 0]}>
+        {/* slim vertical pin */}
+        <mesh position={[0, height / 2, 0]} renderOrder={5}>
+          <cylinderGeometry args={[0.5, 0.5, height + 14, 12]} />
+          <meshBasicMaterial color={windowColor} transparent opacity={0.85} toneMapped={false} depthWrite={false} />
+        </mesh>
+        {/* floating beacon at the top of the pin */}
+        <mesh position={[0, height + 14, 0]}>
+          <sphereGeometry args={[1.6, 16, 16]} />
+          <meshBasicMaterial color={litColor} toneMapped={false} />
+        </mesh>
+        <mesh position={[0, height + 14, 0]}>
+          <sphereGeometry args={[3.2, 16, 16]} />
+          <meshBasicMaterial color={litColor} transparent opacity={0.35} toneMapped={false} blending={THREE.AdditiveBlending} depthWrite={false} />
+        </mesh>
+        {/* the window plate floats just outside the building in the facing
+            direction. We pull it 12m out from origin which sits roughly
+            at the building facade for typical NYC parcels. */}
+        <mesh position={[fx * 12, Math.max(2, height - 1.8), fz * 12]} rotation={[0, bearing + Math.PI, 0]} renderOrder={6}>
+          <planeGeometry args={[6.8, 3.6]} />
+          <meshBasicMaterial
+            color={windowColor}
+            transparent
+            opacity={0.85}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+            depthWrite={false}
+          />
+        </mesh>
+        {/* halo at street level */}
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.06, 0]}>
+          <ringGeometry args={[3, 8, 48]} />
+          <meshBasicMaterial color={windowColor} transparent opacity={0.4} toneMapped={false} blending={THREE.AdditiveBlending} depthWrite={false} />
+        </mesh>
+        {/* outward arrow */}
+        <Line
+          points={[
+            [0, height + 1, 0],
+            [fx * 50, height + 1, fz * 50],
+          ]}
+          color="#FFD659"
+          lineWidth={2}
+          dashed
+          dashSize={2}
+          gapSize={2.5}
+          transparent
+          opacity={0.65}
+        />
+        <Html position={[0, height + 22, 0]} center distanceFactor={140} occlude={false}>
+          <div className="px-2 py-1 rounded-full bg-sun-500/30 border border-sun-300/60 text-[10px] uppercase tracking-widest text-sun-100 font-mono whitespace-nowrap backdrop-blur shadow-glow">
+            {facing} window · fl {Math.round(height / 3.1)}
+          </div>
+        </Html>
+      </group>
+    );
+  }
+
+  // Extrusion fallback mode: full apartment block + window face.
   return (
     <group position={[0, 0, 0]}>
-      {/* base block */}
       <mesh castShadow receiveShadow position={[0, height / 2, 0]}>
         <boxGeometry args={[12, height, 12]} />
         <meshStandardMaterial
@@ -171,12 +262,10 @@ function ApartmentMarker({
           emissiveIntensity={0.4}
         />
       </mesh>
-      {/* halo at base */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.06, 0]}>
         <ringGeometry args={[8.5, 14, 48]} />
         <meshBasicMaterial color={windowColor} transparent opacity={0.25} toneMapped={false} />
       </mesh>
-      {/* facing window */}
       <mesh position={[fx * 6.06, height - 2.4, fz * 6.06]}>
         <planeGeometry args={[5.4, 3]} />
         <meshStandardMaterial
@@ -189,7 +278,6 @@ function ApartmentMarker({
           toneMapped={false}
         />
       </mesh>
-      {/* outward arrow / direction line */}
       <Line
         points={[
           [0, height + 1, 0],
@@ -558,39 +646,63 @@ function SceneInner({
 
       <DynamicSky sunVec={sunPos.vec} altitude={sunPos.altitude} />
 
-      {/* Ground plane — receives shadows */}
-      <mesh receiveShadow rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]}>
-        <planeGeometry args={[2400, 2400]} />
-        <meshStandardMaterial color="#0d1124" roughness={0.95} metalness={0.05} />
-      </mesh>
+      {/* Photoreal mode: stream Google's 3D Tiles, recentered at the
+          apartment's lat/lng with Y-up so our existing scene math composes
+          cleanly. The tileset itself is a single Object3D added to the
+          canvas at world origin. Reorientation handles the heavy lifting. */}
+      {HAS_GOOGLE_TILES && (
+        <TilesRenderer url={GOOGLE_TILES_ROOT}>
+          <TilesPlugin
+            plugin={GoogleCloudAuthPlugin}
+            args={[{ apiToken: GOOGLE_API_KEY, autoRefreshToken: true }]}
+          />
+          <TilesPlugin
+            plugin={ReorientationPlugin}
+            args={[
+              {
+                up: "+y",
+                lat: (origin.lat * Math.PI) / 180,
+                lon: (origin.lng * Math.PI) / 180,
+                recenter: true,
+              },
+            ]}
+          />
+        </TilesRenderer>
+      )}
 
-      {/* Subtle warm pool around the apartment */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
-        <ringGeometry args={[20, 200, 96]} />
-        <meshBasicMaterial color={sunColor} transparent opacity={0.05 + sunPos.altitude * 0.05} />
-      </mesh>
-
-      <Grid
-        args={[600, 600]}
-        cellSize={10}
-        cellThickness={0.5}
-        cellColor="#222850"
-        sectionSize={50}
-        sectionThickness={1}
-        sectionColor="#3b3f70"
-        position={[0, 0.03, 0]}
-        fadeDistance={500}
-        fadeStrength={1.4}
-        infiniteGrid
-      />
+      {/* Fallback (no key) — our ground plane + grid + extruded buildings */}
+      {!HAS_GOOGLE_TILES && (
+        <>
+          <mesh receiveShadow rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]}>
+            <planeGeometry args={[2400, 2400]} />
+            <meshStandardMaterial color="#0d1124" roughness={0.95} metalness={0.05} />
+          </mesh>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+            <ringGeometry args={[20, 200, 96]} />
+            <meshBasicMaterial color={sunColor} transparent opacity={0.05 + sunPos.altitude * 0.05} />
+          </mesh>
+          <Grid
+            args={[600, 600]}
+            cellSize={10}
+            cellThickness={0.5}
+            cellColor="#222850"
+            sectionSize={50}
+            sectionThickness={1}
+            sectionColor="#3b3f70"
+            position={[0, 0.03, 0]}
+            fadeDistance={500}
+            fadeStrength={1.4}
+            infiniteGrid
+          />
+          {shapes.map((b, i) => (
+            <BuildingMesh key={i} shape={b.shape} height={b.height} />
+          ))}
+        </>
+      )}
 
       <CompassRose />
 
       <SunArc origin={origin} date={date} R={R} hour={hour} />
-
-      {shapes.map((b, i) => (
-        <BuildingMesh key={i} shape={b.shape} height={b.height} />
-      ))}
 
       <ApartmentMarker
         height={result.floorMeters || 9}
@@ -639,31 +751,43 @@ export default function ShadowScene({
 }) {
   const [introActive, setIntroActive] = useState(true);
   return (
-    <Canvas
-      shadows
-      dpr={[1, 2]}
-      gl={{ antialias: true, alpha: false, toneMapping: THREE.ACESFilmicToneMapping }}
-      camera={{ fov: 45, near: 0.5, far: 4500, position: [140, 110, 170] }}
-    >
-      <SceneInner
-        result={result}
-        hour={hour}
-        season={season}
-        onSunInfo={onSunInfo}
-        introActive={introActive}
-        onIntroDone={() => setIntroActive(false)}
-      />
+    <div className="relative w-full h-full">
+      <Canvas
+        shadows
+        dpr={[1, 2]}
+        gl={{ antialias: true, alpha: false, toneMapping: THREE.ACESFilmicToneMapping }}
+        camera={{ fov: 45, near: 0.5, far: 4500, position: [140, 110, 170] }}
+      >
+        <SceneInner
+          result={result}
+          hour={hour}
+          season={season}
+          onSunInfo={onSunInfo}
+          introActive={introActive}
+          onIntroDone={() => setIntroActive(false)}
+        />
 
-      <OrbitControls
-        enablePan={false}
-        minDistance={70}
-        maxDistance={500}
-        maxPolarAngle={Math.PI / 2.05}
-        target={[0, 18, 0]}
-        enabled={!introActive}
-        autoRotate={false}
-        dampingFactor={0.08}
-      />
-    </Canvas>
+        <OrbitControls
+          enablePan={false}
+          minDistance={70}
+          maxDistance={500}
+          maxPolarAngle={Math.PI / 2.05}
+          target={[0, 18, 0]}
+          enabled={!introActive}
+          autoRotate={false}
+          dampingFactor={0.08}
+        />
+      </Canvas>
+      {HAS_GOOGLE_TILES && (
+        <div className="absolute bottom-2 left-2 z-10 px-2 py-1 rounded-md bg-black/55 border border-white/10 text-[10px] font-mono text-white/70 backdrop-blur pointer-events-none select-none">
+          © Google · Map Tiles API
+        </div>
+      )}
+      {HAS_GOOGLE_TILES && (
+        <div className="absolute top-3 right-1/2 translate-x-1/2 z-10 px-2.5 py-1 rounded-full bg-sun-500/15 border border-sun-300/40 text-[10px] uppercase tracking-[0.25em] text-sun-200 font-mono pointer-events-none">
+          photoreal mode
+        </div>
+      )}
+    </div>
   );
 }
