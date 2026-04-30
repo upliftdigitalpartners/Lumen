@@ -26,10 +26,6 @@ type Body = {
 
 const DEFAULT_FLOOR_HEIGHT_M = 3.1;
 
-function isInNYC(lat: number, lng: number): boolean {
-  return lat > 40.49 && lat < 40.92 && lng > -74.27 && lng < -73.69;
-}
-
 export async function POST(req: NextRequest) {
   let body: Body;
   try {
@@ -83,10 +79,12 @@ export async function POST(req: NextRequest) {
   listing.location = { lat: geo.lat, lng: geo.lng };
   listing.resolvedAddress = geo.displayName;
 
-  const inNYC = isInNYC(geo.lat, geo.lng);
-  const buildings = inNYC
-    ? await fetchNearbyBuildings(listing.location, 250)
-    : syntheticBlock(listing.location);
+  let buildings = await fetchNearbyBuildings(listing.location, 320);
+  if (buildings.length < 4) {
+    // Overpass occasionally returns nothing for very rural spots or when both
+    // mirrors throttle. Fall back so the scene is never empty.
+    buildings = [...buildings, ...syntheticBlock(listing.location)];
+  }
 
   const localBuildings = localizeBuildings(listing.location, buildings);
 

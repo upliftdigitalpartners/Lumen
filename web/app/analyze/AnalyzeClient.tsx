@@ -8,13 +8,12 @@ import type { AnalyzeResult, WindowFacing } from "@/lib/types";
 import HourlyChart from "@/components/HourlyChart";
 import FacingPicker from "@/components/FacingPicker";
 import Verdict from "@/components/Verdict";
+import SkylineLoader from "@/components/SkylineLoader";
 
 // Three.js scene must render client-only.
 const ShadowScene = dynamic(() => import("@/components/ShadowScene"), {
   ssr: false,
-  loading: () => (
-    <div className="w-full h-full shimmer rounded-2xl" />
-  ),
+  loading: () => <SkylineLoader message="loading scene" />,
 });
 
 type Season = "winter" | "summer" | "today";
@@ -33,7 +32,7 @@ export default function AnalyzeClient() {
   const [facing, setFacing] = useState<WindowFacing>("S");
   const [floor, setFloor] = useState<number>(3);
   const [autoplay, setAutoplay] = useState(false);
-  const [sunInfo, setSunInfo] = useState<{ altitude: number; bearing: number } | null>(null);
+  const [sunInfo, setSunInfo] = useState<{ altitude: number; bearing: number; visibility?: number } | null>(null);
   const initialLoaded = useRef(false);
 
   const fetchAnalyze = useCallback(
@@ -171,16 +170,27 @@ export default function AnalyzeClient() {
           <div className="grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6">
             {/* 3D scene */}
             <div className="relative">
-              <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/10 panel">
+              <div className="relative aspect-[16/10] rounded-2xl overflow-hidden border border-white/10 panel">
                 {loading || !result ? (
-                  <div className="w-full h-full shimmer" />
+                  <SkylineLoader message="tracing the sun" />
                 ) : (
-                  <ShadowScene
-                    result={result}
-                    hour={hour}
-                    season={season}
-                    onSunInfo={setSunInfo}
-                  />
+                  <>
+                    <ShadowScene
+                      result={result}
+                      hour={hour}
+                      season={season}
+                      onSunInfo={setSunInfo}
+                    />
+                    {/* CSS vignette overlay (we removed postprocessing for build-size reasons) */}
+                    <div
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        boxShadow: "inset 0 0 140px 20px rgba(0,0,0,0.7)",
+                        background:
+                          "radial-gradient(ellipse at center, transparent 50%, rgba(0,0,0,0.4) 100%)",
+                      }}
+                    />
+                  </>
                 )}
                 {/* Overlay HUD */}
                 {result && currentSample && (
@@ -239,13 +249,13 @@ export default function AnalyzeClient() {
               {result && (
                 <div className="mt-4 grid md:grid-cols-3 gap-3">
                   <div onClick={() => setSeason("winter")} className={season === "winter" ? "ring-2 ring-sun-400/60 rounded-2xl" : ""}>
-                    <HourlyChart day={result.days.winter} hour={hour} onScrub={setHour} label="Winter solstice" />
+                    <HourlyChart day={result.days.winter} hour={hour} onScrub={setHour} label="Winter solstice" active={season === "winter"} />
                   </div>
                   <div onClick={() => setSeason("today")} className={season === "today" ? "ring-2 ring-sun-400/60 rounded-2xl" : ""}>
-                    <HourlyChart day={result.days.today} hour={hour} onScrub={setHour} label="Today" />
+                    <HourlyChart day={result.days.today} hour={hour} onScrub={setHour} label="Today" active={season === "today"} />
                   </div>
                   <div onClick={() => setSeason("summer")} className={season === "summer" ? "ring-2 ring-sun-400/60 rounded-2xl" : ""}>
-                    <HourlyChart day={result.days.summer} hour={hour} onScrub={setHour} label="Summer solstice" />
+                    <HourlyChart day={result.days.summer} hour={hour} onScrub={setHour} label="Summer solstice" active={season === "summer"} />
                   </div>
                 </div>
               )}
